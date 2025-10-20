@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Omni-Channel Chat Dashboard</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* Custom scrollbar styling */
+      .custom-scrollbar::-webkit-scrollbar {
+        width: 6px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-track {
+        background: #f1f1f1;
+        border-radius: 10px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-thumb {
+        background: #888;
+        border-radius: 10px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+        background: #555;
+      }
+    </style>
+  </head>
+  <body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+    <!-- Main Dashboard Container -->
+    <div
+      class="w-full max-w-6xl bg-white border border-gray-200 rounded-lg shadow-xl flex h-[700px] font-sans overflow-hidden"
+    >
+      <!-- Left Sidebar: Conversation List -->
+      <aside class="w-80 border-r border-gray-200 flex flex-col">
+        <div class="p-4 bg-gray-50 border-b border-gray-200">
+          <h1 class="text-xl font-bold text-gray-800">Messages</h1>
+        </div>
+        <div
+          id="conversation-list"
+          class="flex-1 overflow-y-auto custom-scrollbar"
+        >
+          <!-- Conversation items will be dynamically inserted here -->
+        </div>
+      </aside>
+
+      <!-- Right Panel: Chat Box -->
+      <div id="chat-container" class="flex-1 flex flex-col">
+        <!-- Chat Header -->
+        <div
+          id="chat-header"
+          class="chat-header bg-gradient-to-r from-blue-500 to-blue-600 text-white p-4 flex items-center space-x-3"
+        >
+          <div
+            id="header-avatar"
+            class="w-10 h-10 bg-white rounded-full flex items-center justify-center text-blue-600 font-bold"
+          >
+            <!-- Avatar will be updated dynamically -->
+          </div>
+          <div>
+            <h2 id="header-name" class="font-semibold text-lg">
+              Select a conversation
+            </h2>
+            <p id="header-platform" class="text-xs opacity-90">...</p>
+          </div>
+        </div>
+
+        <!-- Messages Area -->
+        <div
+          id="chat-messages"
+          class="chat-messages flex-1 p-4 overflow-y-auto space-y-4 custom-scrollbar"
+        >
+          <!-- A placeholder message -->
+          <div class="flex items-center justify-center h-full text-gray-400">
+            <p>Choose a conversation from the list to start chatting.</p>
+          </div>
+        </div>
+
+        <!-- Input Area -->
+        <div
+          id="input-area"
+          class="chat-input-area p-4 border-t border-gray-200 hidden"
+        >
+          <form id="message-form" class="flex items-center space-x-2">
+            <input
+              type="text"
+              id="message-input"
+              placeholder="Type a message..."
+              class="flex-1 px-4 py-2 border border-gray-300 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500"
+              autocomplete="off"
+            />
+            <button
+              type="submit"
+              class="bg-blue-500 text-white p-2 rounded-full hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                class="h-5 w-5"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+              >
+                <path
+                  d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l5-1.429A1 1 0 009 15.571V11a1 1 0 112 0v4.571a1 1 0 00.725.962l5 1.428a1 1 0 001.17-1.408l-7-14z"
+                ></path>
+              </svg>
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+    <script src="./public/main.js"></script>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        // --- DOM Elements ---
+        const conversationListEl = document.getElementById("conversation-list");
+        const chatMessages = document.getElementById("chat-messages");
+        const messageForm = document.getElementById("message-form");
+        const messageInput = document.getElementById("message-input");
+        const chatHeader = document.getElementById("chat-header");
+        const headerAvatar = document.getElementById("header-avatar");
+        const headerName = document.getElementById("header-name");
+        const headerPlatform = document.getElementById("header-platform");
+        const inputArea = document.getElementById("input-area");
+
+        const WS_URL = "{{wsUrl}}/ws";
+        let socket;
+
+        function setup() {
+          // 1. Create the connection manager
+          socket = new ReconnectingWebSocket(WS_URL);
+
+          // 2. Create the message handler, passing the socket as the source
+          messageHandler = new IncomingMessageHandler(socket);
+
+          // 3. Register handlers for different message types
+          messageHandler.registerHandler(
+            "sv.message.send",
+            eventMessagesChatHandler,
+          );
+          messageHandler.registerHandler("server.open", (event) => {
+            console.log(event);
+          });
+
+          messageHandler.registerHandler("server.health", (event) => {
+            console.log(event);
+          });
+
+          socket.connect();
+        }
+
+        setup();
+
+        function eventMessagesChatHandler(event) {
+          const newMessage = event.data[activeConversationId][0];
+
+          activeMessages.push(newMessage);
+          messagesByConversation[activeConversationId] = activeMessages; // Update the store
+
+          renderSidebar();
+          renderMessages();
+        }
+
+        let conversationsList = [];
+        let messagesByConversation = [];
+
+        let activeConversationId = null;
+        let activeMessages = [];
+
+        // --- Rendering Functions ---
+
+        const renderSidebar = () => {
+          conversationListEl.innerHTML = conversationsList
+            .map(
+              (conv) => `
+                    <div class="conversation-item flex items-center p-4 hover:bg-gray-50 cursor-pointer border-b border-gray-100 ${activeConversationId === conv.id ? "bg-blue-50 border-l-4 border-l-blue-500" : ""}" data-id="${conv.id}">
+                        <div class="${conv.avatarColor} text-white w-12 h-12 rounded-full flex items-center justify-center font-bold flex-shrink-0">
+                            <img src="${conv.avatar}"/>
+                        </div>
+                        <div class="ml-3 flex-1 min-w-0">
+                            <div class="flex justify-between items-baseline">
+                                <p class="font-semibold text-gray-900 truncate">${conv.name}</p>
+                                <span class="text-xs text-gray-500 ml-2 flex-shrink-0">${conv.timestamp}</span>
+                            </div>
+                            <div class="flex justify-between items-center mt-1">
+                                <p class="text-sm text-gray-600 truncate">${conv.lastMessage}</p>
+                                ${conv.unreadCount > 0 ? `<span class="bg-red-500 text-white text-xs rounded-full px-2 py-0.5 ml-2 flex-shrink-0">${conv.unreadCount}</span>` : ""}
+                            </div>
+                        </div>
+                    </div>
+                `,
+            )
+            .join("");
+
+          // Add click listeners
+          document.querySelectorAll(".conversation-item").forEach((item) => {
+            item.addEventListener("click", () => {
+              loadConversation(item.dataset.id);
+            });
+          });
+        };
+
+        const renderMessages = () => {
+          if (activeMessages.length === 0) {
+            chatMessages.innerHTML = `<div class="flex items-center justify-center h-full text-gray-400"><p>No messages in this conversation yet.</p></div>`;
+            return;
+          }
+          chatMessages.innerHTML = activeMessages
+            .map((msg) => {
+              const alignmentClass =
+                msg.direction === "incoming" ? "justify-start" : "justify-end";
+              const bubbleColorClass =
+                msg.direction === "incoming"
+                  ? "bg-gray-200 text-gray-800"
+                  : "bg-blue-500 text-white";
+              const bubbleTailClass =
+                msg.direction === "incoming"
+                  ? "rounded-tl-none"
+                  : "rounded-tr-none";
+
+              let messageContentHTML = "";
+              if (msg.attachment && msg.attachment.type === "image") {
+                messageContentHTML = `<img src="${msg.attachment.url}" alt="Image attachment" class="rounded-lg max-w-xs">`;
+              } else {
+                messageContentHTML = `<p>${msg.content}</p>`;
+              }
+
+              return `
+                        <div class="flex ${alignmentClass}">
+                            <div class="max-w-xs lg:max-w-md">
+                                <div class="${bubbleColorClass} ${bubbleTailClass} rounded-br-lg rounded-bl-lg p-3 shadow">
+                                    ${messageContentHTML}
+                                </div>
+                                <div class="text-xs text-gray-500 mt-1 ${msg.direction === "incoming" ? "text-left" : "text-right"}">
+                                    <span>${msg.timestamp}</span>
+                                    ${msg.direction === "outgoing" ? `<span class="ml-1">${getStatusIcon(msg.status)}</span>` : ""}
+                                </div>
+                            </div>
+                        </div>
+                    `;
+            })
+            .join("");
+          chatMessages.scrollTop = chatMessages.scrollHeight;
+        };
+
+        const getStatusIcon = (status) => {
+          switch (status) {
+            case "sent":
+              return "✓";
+            case "delivered":
+              return "✓✓";
+            case "read":
+              return '<span class="text-blue-500">✓✓</span>';
+            case "failed":
+              return '<span class="text-red-500">✗</span>';
+            default:
+              return "";
+          }
+        };
+
+        // --- State Management ---
+
+        const loadConversation = (conversationId) => {
+          activeConversationId = conversationId;
+          activeMessages = messagesByConversation[conversationId] || [];
+
+          const conv = conversationsList.find((c) => c.id === conversationId);
+          if (conv) {
+            // Update header
+            headerAvatar.className = `w-10 h-10 ${conv.avatarColor} text-white rounded-full flex items-center justify-center font-bold`;
+            headerAvatar.innerHTML = `<img src="${conv.avatar}"/>`; //conv.avatar;
+            headerName.textContent = conv.name;
+            headerPlatform.textContent = conv.platform;
+
+            // Clear unread count
+            conv.unreadCount = 0;
+
+            // Show input area
+            inputArea.classList.remove("hidden");
+          }
+
+          // Re-render both sidebar and messages
+          renderSidebar();
+          renderMessages();
+        };
+
+        // --- Event Handlers ---
+
+        messageForm.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const text = messageInput.value.trim();
+          if (!text || !activeConversationId) return;
+
+          const response = await fetch(
+            "{{apiUrl}}/messages/chats/send",
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                message: {
+                  type: "text",
+                  text: text,
+                },
+                source: {
+                  userId: "admin",
+                },
+                target: {
+                  conversationId: activeConversationId,
+                },
+              }),
+            },
+          );
+          const result = await response.json();
+          if (result.status !== "success") {
+            return;
+          }
+          const newMessage = result.data[activeConversationId][0];
+
+          activeMessages.push(newMessage);
+          messagesByConversation[activeConversationId] = activeMessages; // Update the store
+
+          // Update sidebar last message
+          const conv = conversationsList.find(
+            (c) => c.id === activeConversationId,
+          );
+          if (conv) {
+            conv.lastMessage = text;
+            conv.timestamp = "Just now";
+          }
+
+          renderSidebar();
+          renderMessages();
+          messageInput.value = "";
+
+          // Simulate status update
+          setTimeout(() => {
+            newMessage.status = "delivered";
+            renderMessages();
+          }, 1000);
+        });
+
+        // --- Initial Load ---
+        renderSidebar();
+        if (conversationsList.length > 0) {
+          loadConversation(conversationsList[0].id);
+        }
+
+        // --- Fetching Data ---
+        (async () => {
+          const [conversationsHistory, chatsHistory] = await Promise.all([
+            fetch("{{apiUrl}}/messages/conversations/history"),
+            fetch("{{apiUrl}}/messages/chats/history"),
+          ]);
+          conversationsList.push(...(await conversationsHistory.json()));
+          messagesByConversation = { ...(await chatsHistory.json()) };
+          renderSidebar();
+        })();
+      });
+    </script>
+  </body>
+</html>
