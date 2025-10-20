@@ -1,63 +1,52 @@
 # Omnichannel Chat App
 
-A small backend service (Bun + Hono) providing webhook receivers, REST endpoints and a WebSocket event bus for omnichannel chat (example: LINE integration). Uses Postgres with Drizzle ORM for persistence.
+A minimal backend for omnichannel chat built with Bun + Hono and TypeScript. The service receives platform webhooks (example: LINE), persists conversations/messages to Postgres via Drizzle ORM, and broadcasts updates to connected clients over a WebSocket event bus.
 
-## Highlights
+## What this repo contains
 
-- Built with Bun and Hono (TypeScript, ESM)
-- WebSocket event bus with typed events (see `src/libs/ws-event-bus.ts`)
-- Line webhook receiver and message send flow
-- Drizzle ORM schema located at `src/db/schema`
-- Lightweight, focused on ingesting platform webhooks, storing messages, and broadcasting events to connected clients
+- HTTP webhook receivers and REST routes: `src/routes/v1`
+- WebSocket event bus implementation: `src/libs/ws-event-bus.ts` and `src/websocket`
+- Drizzle ORM schema: `src/db/schema`
+- App entry: `src/index.ts` (exports `fetch`, `port`, `websocket` for Bun)
 
-## Repository layout
+## Quick start (dev)
 
-- `src/` - application source
-  - `index.ts` - Hono app entry (exports `fetch`, `port`, `websocket` for Bun)
-  - `routes/v1/` - HTTP routes (`/webhook`, `/messages`)
-  - `websocket/` - websocket route wiring using a `WsEventBus`
-  - `db/` - Drizzle database client and schema
-  - `libs/ws-event-bus.ts` - reusable WS event bus implementation
+Prerequisites
 
-- `package.json` - scripts (uses Bun tooling and drizzle-kit for migrations)
-- `drizzle/` - SQL snapshots and migration metadata
+- Bun installed: https://bun.sh/
+- Postgres database
 
-## Quick start
+Example environment (copy into `.env` file or export variables):
 
-Requirements
+```env
+PORT=3000
+DATABASE_URL=postgres://user:password@localhost:5432/omnichannel
+WS_URL=ws://localhost:3000/ws
+LINE_ACCESS_TOKEN=your_line_access_token_here
+LINE_API_URL=https://api.line.me
+```
 
-- Bun (tested with Bun runtime)
-- Postgres database accessible via `DATABASE_URL`
-
-Install and run (example using Bun)
+Start dev server (watch mode):
 
 ```bash
-# install dependencies (if required for your environment)
-# with Bun, running is typically enough; if you use npm/yarn, adapt accordingly
-
-# Start dev server (auto-reload)
 bun run --watch src/index.ts
 ```
 
-The server listens on the port defined by `PORT` (default: `3000`).
+The application will listen on `PORT` (default 3000).
 
-## Environment variables
+## Environment variables used
 
-Set these in your environment (or use a .env loader in your deployment):
+- `PORT` - HTTP + WS port (default: 3000)
+- `DATABASE_URL` - Postgres connection string
+- `WS_URL` - optional client-facing WS URL
+- `LINE_ACCESS_TOKEN` - LINE channel access token (used when sending messages)
+- `LINE_API_URL` - Base URL for the LINE API (typically `https://api.line.me`)
 
-- `PORT` - port for the HTTP server (defaults to `3000`)
-- `DATABASE_URL` - Postgres connection string used by Drizzle
-- `WS_URL` - optional websocket URL used by clients (the app exposes `/ws` endpoint)
-- `LINE_ACCESS_TOKEN` - (optional) token for sending messages to LINE
-- `LINE_API_URL` - base URL for LINE API (used by webhook flow)
+## API Endpoints (examples)
 
-## API
+1) POST /webhook/line
 
-All API endpoints are under `/` (see `src/index.ts`). Important ones:
-
-- POST /webhook/line
-  - Receives LINE webhook events. Validates JSON shape and will create contacts/conversations/messages in the DB.
-  - Expected payload shape (simplified):
+Receives LINE webhook payloads. Validates with Zod. Minimal expected shape:
 
 ```json
 {
@@ -72,15 +61,17 @@ All API endpoints are under `/` (see `src/index.ts`). Important ones:
 }
 ```
 
-- GET /messages/conversations/history
-  - Returns list of conversations with last message metadata.
+2) GET /messages/conversations/history
 
-- GET /messages/chats/history
-  - Returns grouped chat messages by conversation id.
+Returns a list of conversations with last-message metadata for UI lists.
 
-- POST /messages/chats/send
-  - Validated body shape (see `src/routes/v1/messages/validator.ts`) and writes an outgoing message and attempts to push via LINE API.
-  - Example payload:
+3) GET /messages/chats/history
+
+Returns grouped chat messages keyed by conversation UUID.
+
+4) POST /messages/chats/send
+
+Used to post an outgoing message for a conversation. Validated with Zod (`src/routes/v1/messages/validator.ts`). Example:
 
 ```json
 {
@@ -90,70 +81,76 @@ All API endpoints are under `/` (see `src/index.ts`). Important ones:
 }
 ```
 
-## WebSocket
+On success the server persists the message, returns the updated chat history and attempts to deliver the message to the platform (LINE) using `LINE_ACCESS_TOKEN`.
 
-Connect to `/ws` to open a WebSocket handshake. The project exposes a typed event bus with helpers for sending and broadcasting messages.
+## WebSocket usage
 
-Message format (inbound/outbound):
+Open a WebSocket to `/ws`. Messages follow a small event envelope:
+
+Inbound/outbound envelope
 
 ```json
-{ "event": "event.name", "payload": { /* arbitrary */ }, "requestId": "optional" }
+{ "event": "event.name", "payload": { /* any */ }, "requestId": "optional-id" }
 ```
 
-Built-in events
+Example: a simple browser client
 
-- `server.open`, `server.error`, `server.health` - internal health and lifecycle events
-- `sv.message.send` - server-side broadcast example; handled in `src/websocket/index.ts` and rebroadcasts as `chat.message`
+```js
+const ws = new WebSocket('ws://localhost:3000/ws');
 
-See `src/libs/ws-event-bus.ts` for the full event contract and helper methods.
+ws.addEventListener('open', () => {
+  console.log('connected');
+});
 
-## Database / Migrations
+ws.addEventListener('message', (ev) => {
+  try {
+    const msg = JSON.parse(ev.data);
+    console.log('event', msg.event, msg.payload);
+  } catch (e) {
+    console.error('bad message', e);
+  }
+});
 
-The schema is defined with Drizzle in `src/db/schema/*.ts`. Use `drizzle-kit` for migrations:
+// send a custom event (server may or may not have a handler)
+ws.send(JSON.stringify({ event: 'client.ping', payload: { time: Date.now() } }));
+```
+
+Server-side `sv.message.send` is used in the code to broadcast chat updates and is rebroadcast by the WS handler to clients as `chat.message`.
+
+## Database & migrations
+
+Schema is defined using Drizzle in `src/db/schema`. Use `drizzle-kit` to generate and run migrations:
 
 ```bash
-npx drizzle-kit generate   # generate migration from schema
-npx drizzle-kit migrate    # apply pending migrations
+npx drizzle-kit generate
+npx drizzle-kit migrate
 ```
 
-The code expects a Postgres DB and uses enums and timestamp helpers (see `src/db/schema/*`).
+The schema includes tables for `channels`, `contacts`, `conversations`, and `messages` and uses Postgres enums for platform, direction, and message status.
 
-## Scripts
+## Scripts (from package.json)
 
-- `bun run --watch src/index.ts` (or `npm run dev` if mapped) — start dev server with watch
-- `bun build src/index.ts` — build for production
-- `bun test` — run tests (if any)
-- `npx drizzle-kit generate` / `npx drizzle-kit migrate` — DB generation & migration
+- `start` / `dev` - `bun run --watch src/index.ts`
+- `build` - `bun build src/index.ts --outdir=dist --target=bun --minify`
+- `lint` / `format` - biome commands wrapped with `bunx`
+- `db:gen` / `db:migrate` - drizzle-kit commands
 
-See `package.json` for exact scripts.
+## Development notes
 
-## Development notes & tips
+- This project is Bun-first (ESM). If running under Node, ensure appropriate compatibility layers.
+- WebSocket connections are stored in-memory in `WsEventBus`. For multi-instance deployments use a shared pub/sub (Redis, NATS, etc.).
+- Error handling: external provider (LINE) failures return 502 for delivery errors and are logged server-side.
 
-- The project is ESM + Bun-first. If you run under node, ensure TypeScript and runtime compatibility.
-- WebSocket connections are tracked in-memory by the `WsEventBus`. For horizontal scaling, replace with a pub/sub layer.
-- Message publishing to LINE is implemented with `axios` and expects `LINE_ACCESS_TOKEN` and `LINE_API_URL` to be configured.
+## Next steps / suggestions
 
-## Next steps / improvements
+- Add authentication for REST endpoints (API keys / JWT)
+- Add integration tests for webhook and messages flows
+- Extract WebSocket connection manager to use a shared pub/sub for scaling
 
-- Add authentication/authorization for API endpoints
-- Move websocket connection registry to a shared pub/sub for multi-instance deployments
-- Add tests for API routes and WS event handlers
+## Contributing
+
+PRs welcome. Add tests and update the README when you change public endpoints or message shapes.
 
 ## License
 
-This repo doesn't include a license file. Add one if you plan to open-source it.
-# omnichannel-chat-app
-
-To install dependencies:
-
-```bash
-bun install
-```
-
-To run:
-
-```bash
-bun run index.ts
-```
-
-This project was created using `bun init` in bun v1.3.0. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
+No license file is included. Add `LICENSE` if you plan to open-source this repository.
